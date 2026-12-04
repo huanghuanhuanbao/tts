@@ -1,9 +1,10 @@
-export const config = {
-  runtime: 'edge', // 启用 Edge Runtime，低延迟且无冷启动
-};
+import http from 'node:http';
 
-// 优先读取 Vercel 环境变量里的 API_KEY，未设置则使用默认 Key
-const API_KEY = (typeof process !== 'undefined' && process.env?.API_KEY) || globalThis.API_KEY || 'tts_AvybmBvrwHdaSZbzMnvJkisajxCwChdOEv';
+// 优先读取环境变量里的 API_KEY，未设置则使用默认 Key
+const API_KEY = process.env.API_KEY || 'tts_AvybmBvrwHdaSZbzMnvJkisajxCwChdOEv';
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+
 const DEFAULT_VOICE = 'zh-CN-XiaoxiaoNeural';
 const DEFAULT_SPEED = 1;
 const DEFAULT_VOLUME_GAIN = 2.0; // 默认 2 倍音量放大
@@ -26,7 +27,7 @@ const VOICE_MAPPING = {
   shimmer: 'zh-CN-YunyangNeural',   // 播音男声
 };
 
-// 常见微软音色大小写矫正表（防止全小写导致微软回退女声）
+// 常见微软音色大小写矫正表
 const KNOWN_MS_VOICES = {
   'zh-cn-xiaoxiaoneural': 'zh-CN-XiaoxiaoNeural',
   'zh-cn-xiaoyineural': 'zh-CN-XiaoyiNeural',
@@ -53,7 +54,7 @@ const MODEL_PATHS = new Set([
   '/api/v1/models',
 ]);
 
-export default async function handler(request) {
+async function handler(request) {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -94,7 +95,6 @@ export default async function handler(request) {
       return jsonResponse({ error: "Missing 'input' parameter" }, 400);
     }
 
-    // 智能识别 voice 和 model
     const voice = resolveVoice(params);
     console.log(`[TTS Request] Raw params -> voice: "${params.voice}", model: "${params.model}" | Resolved MS Voice -> "${voice}"`);
 
@@ -406,3 +406,56 @@ function corsHeaders() {
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key',
   };
 }
+
+// ==========================================
+// Node.js 原生 HTTP 服务适配层
+// ==========================================
+const server = http.createServer(async (req, res) => {
+  try {
+    const fullUrl = `http://${req.headers.host || 'localhost'}${req.url}`;
+    
+    // 构造 Web Request
+    const requestOptions = {
+      method: req.method,
+      headers: req.headers,
+    };
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const chunks = [];
+      for await (const chunk of req) {
+        chunks.push(chunk);
+      }
+      requestOptions.body = Buffer.concat(chunks);
+      requestOptions.duplex = 'half';
+    }
+
+    const webRequest = new Request(fullUrl, requestOptions);
+
+    // 调用核心处理函数
+    const webResponse = await handler(webRequest);
+
+    // 回写状态码和 Headers
+    res.statusCode = webResponse.status;
+    for (const [key, value] of webResponse.headers.entries()) {
+      res.setHeader(key, value);
+    }
+
+    // 回写 Response Body
+    if (webResponse.body) {
+      const buffer = Buffer.from(await webResponse.arrayBuffer());
+      res.end(buffer);
+    } else {
+      res.end();
+    }
+  } catch (err) {
+    console.error('Server Internal Error:', err);
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: err.message || 'Internal Server Error' }));
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[TTS Server] Running on http://${HOST}:${PORT}`);
+  console.log(`[TTS Server] Default API_KEY: ${API_KEY}`);
+});
